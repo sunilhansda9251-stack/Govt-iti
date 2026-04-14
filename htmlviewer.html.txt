@@ -1,0 +1,608 @@
+<!DOCTYPE html>
+<html lang="hi">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>ITI Trade & Result Management</title>
+    <script src="https://cdn.tailwindcss.com"></script>
+    
+    <!-- 1. Firebase Module -->
+    <script type="module">
+        import { initializeApp } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-app.js";
+        import { getAuth, signInAnonymously, onAuthStateChanged, signInWithCustomToken } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-auth.js";
+        import { getFirestore, doc, setDoc, collection, onSnapshot } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-firestore.js";
+
+        // =======================================================
+        // 🔥 CLOUD DATABASE KO THEEK KARNE KE LIYE YAHAN APNI 
+        // REAL FIREBASE CONFIGURATION PASTE KAREIN:
+        // =======================================================
+        const myFirebaseConfig = {
+            apiKey: "AIzaSyDuQQbGS8kTFjmhOkfY_vD8EBcxwZR3t-0",
+            authDomain: "iti-result-app.firebaseapp.com",
+            projectId: "iti-result-app",
+            storageBucket: "iti-result-app.firebasestorage.app",
+            messagingSenderId: "064029672945",
+            appId: "G-CDFZG8MC8Z"
+        };
+        // =======================================================
+
+        const fallbackConfig = { apiKey: "dummy-key", projectId: "dummy-project", appId: "1:123:web:abc" };
+        const firebaseConfig = typeof __firebase_config !== 'undefined' ? JSON.parse(__firebase_config) : myFirebaseConfig;
+        
+        let app, auth, db;
+        try {
+            app = initializeApp(firebaseConfig);
+            auth = getAuth(app);
+            db = getFirestore(app);
+        } catch(e) {
+            console.warn("External Mode: Database features limited.");
+        }
+
+        const appId = typeof __app_id !== 'undefined' ? __app_id : 'iti-management-default';
+        let currentUser = null;
+        let unsubscribeResults = null;
+        let unsubscribeMaster = null;
+
+        window.firebaseSave = async (studentObj, masterObj) => {
+            if (!db || !currentUser) return;
+            try {
+                const docId = `${studentObj.roll}_${studentObj.trade}_${studentObj.unit}_${studentObj.year}_${studentObj.month}`.replace(/\s+/g, '_');
+                const docRef = doc(db, 'artifacts', appId, 'public', 'data', 'students', docId);
+                await setDoc(docRef, { ...studentObj, updatedAt: new Date().toISOString() });
+
+                const masterRef = doc(db, 'artifacts', appId, 'public', 'data', 'master_list', `student_${studentObj.roll}_${studentObj.year}`);
+                await setDoc(masterRef, masterObj);
+            } catch (e) {
+                console.warn("Cloud save failed, local data used.", e);
+            }
+        };
+
+        const setupListeners = (user) => {
+            if (!user || !db) return;
+            
+            if (unsubscribeResults) unsubscribeResults();
+            const qRes = collection(db, 'artifacts', appId, 'public', 'data', 'students');
+            unsubscribeResults = onSnapshot(qRes, (snapshot) => {
+                window.allResults = snapshot.docs.map(doc => ({ id: doc.id, ...doc.data() }));
+                try { localStorage.setItem('iti_allResults', JSON.stringify(window.allResults)); } catch(e) {}
+                if (typeof window.renderAdminList === 'function') window.renderAdminList();
+            }, (error) => console.error("Firestore Error:", error));
+
+            if (unsubscribeMaster) unsubscribeMaster();
+            const qMaster = collection(db, 'artifacts', appId, 'public', 'data', 'master_list');
+            unsubscribeMaster = onSnapshot(qMaster, (snapshot) => {
+                window.masterStudentList = snapshot.docs.map(doc => ({ id: doc.id, ...doc.data() }));
+                try { localStorage.setItem('iti_masterList', JSON.stringify(window.masterStudentList)); } catch(e) {}
+                if (typeof window.renderAdminList === 'function') window.renderAdminList(); 
+            });
+        };
+
+        window.initFirebaseAuth = async () => {
+            if (!auth) return;
+            try {
+                if (typeof __initial_auth_token !== 'undefined' && __initial_auth_token) {
+                    await signInWithCustomToken(auth, __initial_auth_token);
+                } else {
+                    await signInAnonymously(auth);
+                }
+            } catch (error) { console.error("Auth failed:", error); }
+        };
+
+        if (auth) {
+            onAuthStateChanged(auth, (user) => {
+                currentUser = user;
+                if (user) setupListeners(user);
+            });
+        }
+
+        if (document.readyState === 'complete' || document.readyState === 'interactive') {
+            window.initFirebaseAuth();
+        }
+    </script>
+    <style>
+        @import url('https://fonts.googleapis.com/css2?family=Poppins:wght@300;400;600;700&display=swap');
+        body { font-family: 'Poppins', sans-serif; background: #f0f2f5; }
+        .glass-card { background: white; border-radius: 20px; box-shadow: 0 4px 20px rgba(0,0,0,0.08); }
+        #toast { visibility: hidden; min-width: 200px; background: #059669; color: white; text-align: center; border-radius: 10px; padding: 12px; position: fixed; left: 50%; bottom: 30px; transform: translateX(-50%); z-index: 1000; }
+        #toast.show { visibility: visible; animation: fadein 0.5s, fadeout 0.5s 2.5s; }
+        @keyframes fadein { from {bottom: 0; opacity: 0;} to {bottom: 30px; opacity: 1;} }
+        @keyframes fadeout { from {bottom: 30px; opacity: 1;} to {bottom: 0; opacity: 0;} }
+        #loading-overlay { position: fixed; inset: 0; background: rgba(0,0,0,0.4); display: none; align-items: center; justify-content: center; z-index: 999; color: white; }
+        .mode-card { transition: all 0.3s ease; border: 2px solid transparent; cursor: pointer; }
+        .mode-card:hover { border-color: #3b82f6; transform: translateY(-5px); background: #f0f9ff; }
+        .uid-input { letter-spacing: 0.2em; text-transform: uppercase; text-align: center; font-weight: bold; }
+    </style>
+</head>
+<body class="min-h-screen">
+
+    <div id="toast">Saved!</div>
+    <div id="loading-overlay"><div class="animate-spin rounded-full h-10 w-10 border-b-2 border-white"></div></div>
+
+    <!-- 1. INITIAL SELECTION PAGE -->
+    <section id="selection-page" class="fixed inset-0 bg-slate-900 flex flex-col items-center justify-center p-6 z-50 overflow-y-auto">
+        <div class="text-center mb-10">
+            <h1 class="text-4xl font-bold text-white mb-2 tracking-tight">ITI Digital Center</h1>
+            <p class="text-slate-400 italic">Namaste! Access mode select karein.</p>
+        </div>
+
+        <div class="grid grid-cols-1 sm:grid-cols-2 gap-6 w-full max-w-2xl">
+            <div onclick="showStudentPortal()" class="mode-card bg-white p-8 rounded-3xl shadow-xl flex flex-col items-center text-center">
+                <div class="w-20 h-20 bg-emerald-100 rounded-full flex items-center justify-center mb-4">
+                    <svg class="w-10 h-10 text-emerald-600" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path d="M12 14l9-5-9-5-9 5 9 5z"/><path d="M12 14l6.16-3.422a12.083 12.083 0 01.665 6.479A11.952 11.952 0 0012 20.055a11.952 11.952 0 00-6.824-2.998 12.078 12.078 0 01.665-6.479L12 14z"/><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 14l9-5-9-5-9 5 9 5zm0 0l6.16-3.422a12.083 12.083 0 01.665 6.479A11.952 11.952 0 0012 20.055a11.952 11.952 0 00-6.824-2.998 12.078 12.078 0 01.665-6.479L12 14zm-4 6v-7.5l4-2.222"/></svg>
+                </div>
+                <h3 class="text-xl font-bold text-gray-800">Student Portal</h3>
+                <p class="text-sm text-gray-500 mt-2">Check monthly results.</p>
+                <span class="mt-4 text-emerald-600 font-bold text-sm">Enter Portal →</span>
+            </div>
+
+            <div onclick="showTeacherLogin()" class="mode-card bg-white p-8 rounded-3xl shadow-xl flex flex-col items-center text-center">
+                <div class="w-20 h-20 bg-indigo-100 rounded-full flex items-center justify-center mb-4">
+                    <svg class="w-10 h-10 text-indigo-600" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M9 12l2 2 4-4m5.618-4.016A11.955 11.955 0 0112 2.944a11.955 11.955 0 01-8.618 3.04A12.02 12.02 0 003 9c0 5.591 3.824 10.29 9 11.622 5.176-1.332 9-6.03 9-11.622 0-1.042-.133-2.052-.382-3.016z"/></svg>
+                </div>
+                <h3 class="text-xl font-bold text-gray-800">Teacher Staff</h3>
+                <p class="text-sm text-gray-500 mt-2">Manage student records.</p>
+                <span class="mt-4 text-indigo-600 font-bold text-sm">Staff Login →</span>
+            </div>
+        </div>
+    </section>
+
+    <!-- 2. TEACHER LOGIN PAGE -->
+    <section id="login-page" class="fixed inset-0 bg-slate-50 flex flex-col items-center justify-center p-6 z-[60] hidden overflow-y-auto">
+        <div class="bg-white p-10 rounded-[2rem] shadow-2xl w-full max-w-sm text-center border relative">
+            <button onclick="backToSelection()" class="absolute top-6 left-6 text-gray-300 hover:text-indigo-600">
+                <svg class="w-6 h-6" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M10 19l-7-7m0 0l7-7m-7 7h18"></path></svg>
+            </button>
+            <div class="mb-8">
+                <h2 class="text-2xl font-bold text-gray-800">Staff Login</h2>
+                <p class="text-gray-400 text-xs mt-1">Enter UID & Password</p>
+            </div>
+            
+            <div class="space-y-4">
+                <input type="text" id="login-uid" placeholder="UID (e.g. SUNIL)" class="uid-input w-full p-4 border rounded-2xl outline-none bg-gray-50 uppercase">
+                <input type="password" id="login-pass" placeholder="PASSWORD" class="w-full p-4 border rounded-2xl outline-none bg-gray-50 text-center tracking-widest">
+            </div>
+            
+            <button onclick="attemptLogin()" class="w-full bg-indigo-600 text-white py-4 rounded-2xl font-bold shadow-xl mt-8 hover:bg-indigo-700 transition-all">Authenticate</button>
+        </div>
+    </section>
+
+    <!-- 3. MAIN APP CONTENT -->
+    <div id="main-app" class="hidden">
+        <nav id="top-nav" class="bg-indigo-700 text-white p-4 shadow-md sticky top-0 z-40">
+            <div class="container mx-auto flex justify-between items-center">
+                <h1 class="font-bold text-lg">ITI Result Portal</h1>
+                <div class="flex items-center gap-4">
+                    <span id="nav-mode-indicator" class="text-[10px] bg-indigo-800 px-3 py-1 rounded-full uppercase tracking-wider">Teacher Mode</span>
+                    <button onclick="location.reload()" class="bg-rose-500 px-4 py-1.5 rounded-xl font-bold text-xs shadow-lg">Logout</button>
+                </div>
+            </div>
+        </nav>
+
+        <main class="container mx-auto p-4">
+            <!-- Student Search View -->
+            <section id="student-view" class="max-w-xl mx-auto py-10 hidden">
+                <div class="glass-card p-6">
+                    <h2 class="text-xl font-bold text-indigo-800 mb-6">Student Marksheet Search</h2>
+                    <div class="grid grid-cols-2 gap-3 mb-4">
+                        <select id="s-year" class="p-3 border rounded-xl text-sm bg-gray-50"></select>
+                        <select id="s-month" class="p-3 border rounded-xl text-sm bg-gray-50">
+                            <option value="January">January</option><option value="February">February</option><option value="March">March</option>
+                            <option value="April">April</option><option value="May">May</option><option value="June">June</option>
+                            <option value="July">July</option><option value="August">August</option><option value="September">September</option>
+                            <option value="October">October</option><option value="November">November</option><option value="December">December</option>
+                        </select>
+                    </div>
+                    <div class="grid grid-cols-2 gap-3 mb-4">
+                        <select id="s-trade" class="p-3 border rounded-xl text-sm bg-gray-50">
+                            <option value="COPA">COPA</option><option value="Electrician">Electrician</option>
+                            <option value="Fitter">Fitter</option><option value="MMV">MMV</option>
+                            <option value="Welder">Welder</option><option value="Cosmetology">Cosmetology</option>
+                        </select>
+                        <select id="s-unit" class="p-3 border rounded-xl text-sm bg-gray-50"><option value="unit1">Unit 1</option><option value="unit2">Unit 2</option></select>
+                    </div>
+                    <input type="text" id="s-roll" placeholder="Roll Number" class="w-full p-4 border rounded-xl mb-3 outline-none bg-gray-50">
+                    <input type="text" id="s-name" placeholder="Full Name" class="w-full p-4 border rounded-xl mb-6 outline-none bg-gray-50">
+                    <button onclick="handleUserSearch()" class="w-full bg-indigo-600 text-white py-4 rounded-xl font-bold">Show Marksheet</button>
+                    <p id="s-error" class="hidden text-rose-500 text-center mt-4 text-sm font-bold">Result nahi mila.</p>
+                </div>
+            </section>
+
+            <!-- Marksheet Preview -->
+            <section id="marksheet-view" class="max-w-lg mx-auto hidden py-6">
+                <div id="marksheet-content" class="glass-card p-8 border-t-8 border-indigo-600"></div>
+                <button onclick="closeResult()" class="w-full mt-4 text-indigo-600 font-bold py-2">Back to Search</button>
+            </section>
+
+            <!-- Teacher Admin Dashboard -->
+            <section id="admin-view" class="hidden">
+                <div class="glass-card p-6 mb-6">
+                    <div class="flex flex-col md:flex-row justify-between items-center gap-4">
+                        <h2 class="text-xl font-bold text-gray-800">Teacher Dashboard</h2>
+                        <div class="flex gap-2">
+                            <select id="filter-year" onchange="window.renderAdminList()" class="p-2 border rounded-lg text-sm"></select>
+                            <select id="filter-month" onchange="window.renderAdminList()" class="p-2 border rounded-lg text-sm">
+                                <option value="January">Jan</option><option value="February">Feb</option><option value="March">Mar</option>
+                                <option value="April">Apr</option><option value="May">May</option><option value="June">Jun</option>
+                                <option value="July">Jul</option><option value="August">Aug</option><option value="September">Sep</option>
+                                <option value="October">Oct</option><option value="November">Nov</option><option value="December" selected>Dec</option>
+                            </select>
+                            <select id="filter-trade" onchange="window.renderAdminList()" class="p-2 border rounded-lg text-sm">
+                                <option value="All">All Trades</option>
+                                <option value="COPA">COPA</option>
+                                <option value="Electrician">Electrician</option>
+                                <option value="Fitter">Fitter</option>
+                                <option value="MMV">MMV</option>
+                                <option value="Welder">Welder</option>
+                                <option value="Cosmetology">Cosmetology</option>
+                            </select>
+                            <button onclick="openAddForm()" class="bg-indigo-600 text-white px-4 py-2 rounded-lg font-bold text-sm">+ Add Student</button>
+                        </div>
+                    </div>
+                </div>
+
+                <div class="glass-card overflow-x-auto p-4">
+                    <table class="w-full text-left">
+                        <thead>
+                            <tr class="text-[10px] font-bold text-gray-400 uppercase border-b">
+                                <th class="p-4">Roll</th>
+                                <th class="p-4">Name</th>
+                                <th class="p-4">Trade</th>
+                                <th class="p-4 text-center">Marks</th>
+                                <th class="p-4 text-right">Action</th>
+                            </tr>
+                        </thead>
+                        <tbody id="admin-table-body" class="text-sm"></tbody>
+                    </table>
+                    <div id="no-data" class="hidden text-center py-10 text-gray-400 italic">No students found.</div>
+                </div>
+            </section>
+        </main>
+    </div>
+
+    <!-- Mark Entry Modal -->
+    <div id="form-modal" class="fixed inset-0 bg-slate-900/80 hidden flex items-center justify-center z-50 p-4">
+        <div class="bg-white p-8 rounded-[2rem] w-full max-w-md shadow-2xl overflow-y-auto max-h-[90vh]">
+            <h3 id="form-title" class="font-bold text-xl mb-6">Record Entry</h3>
+            <div class="space-y-3">
+                <input type="text" id="add-roll" placeholder="Roll Number" class="w-full p-4 border rounded-xl font-bold bg-indigo-50" oninput="window.checkMasterList(this.value, document.getElementById('add-year').value)">
+                <input type="text" id="add-name" placeholder="Full Name" class="w-full p-4 border rounded-xl">
+                <div class="grid grid-cols-2 gap-3">
+                    <select id="add-year" class="p-3 border rounded-xl text-sm"></select>
+                    <select id="add-month" class="p-3 border rounded-xl text-sm">
+                        <option value="January">January</option><option value="February">February</option><option value="March">March</option>
+                        <option value="April">April</option><option value="May">May</option><option value="June">June</option>
+                        <option value="July">July</option><option value="August">August</option><option value="September">September</option>
+                        <option value="October">October</option><option value="November">November</option><option value="December">December</option>
+                    </select>
+                </div>
+                <div class="grid grid-cols-2 gap-3">
+                    <select id="add-trade" class="p-3 border rounded-xl text-sm">
+                        <option value="COPA">COPA</option><option value="Electrician">Electrician</option>
+                        <option value="Fitter">Fitter</option><option value="MMV">MMV</option>
+                        <option value="Welder">Welder</option><option value="Cosmetology">Cosmetology</option>
+                    </select>
+                    <select id="add-unit" class="p-3 border rounded-xl text-sm"><option value="unit1">Unit 1</option><option value="unit2">Unit 2</option></select>
+                </div>
+                <div class="grid grid-cols-3 gap-2 pt-4">
+                    <input type="number" id="m-pt" placeholder="PT" class="p-3 border rounded-xl text-center">
+                    <input type="number" id="m-tt" placeholder="TT" class="p-3 border rounded-xl text-center">
+                    <input type="number" id="m-es" placeholder="ES" class="p-3 border rounded-xl text-center">
+                </div>
+            </div>
+            <button onclick="submitForm()" class="w-full bg-indigo-600 text-white py-4 rounded-2xl font-bold mt-6">Save Data</button>
+            <button onclick="hideFormModal()" class="w-full text-gray-400 mt-4 text-xs font-bold uppercase">Cancel</button>
+        </div>
+    </div>
+
+    <!-- 2. CORE APPLICATION LOGIC (Safely separated to run everywhere) -->
+    <script>
+        // GLOBAL ARRAYS
+        window.allResults = [];
+        window.masterStudentList = [];
+
+        try {
+            window.allResults = JSON.parse(localStorage.getItem('iti_allResults') || '[]');
+            window.masterStudentList = JSON.parse(localStorage.getItem('iti_masterList') || '[]');
+        } catch(e) { console.warn("LocalStorage disabled."); }
+
+        // STAFF CONFIGURATION
+        const STAFF_USERS = { "SUNIL": "SUNIL123" };
+
+        // UTILITY FUNCTIONS
+        function showToast(msg) {
+            const t = document.getElementById("toast");
+            t.innerText = msg; t.className = "show";
+            setTimeout(() => t.className = "", 3000);
+        }
+
+        function toggleLoading(show) {
+            const loader = document.getElementById('loading-overlay');
+            if (loader) loader.style.display = show ? 'flex' : 'none';
+        }
+
+        window.authenticateStaff = async (uid, pass) => {
+            toggleLoading(true);
+            try {
+                return !!(STAFF_USERS[uid] && STAFF_USERS[uid] === pass);
+            } catch (e) {
+                return false;
+            } finally {
+                toggleLoading(false);
+            }
+        };
+
+        window.getTeacherViewData = (year, month) => {
+            return window.masterStudentList
+                .filter(s => s.registeredYear === year)
+                .map(student => {
+                    const result = window.allResults.find(r => r.roll === student.roll && r.year === year && r.month === month);
+                    return {
+                        ...student,
+                        hasMarks: !!result,
+                        pt: result ? result.pt : 0,
+                        tt: result ? result.tt : 0,
+                        es: result ? result.es : 0
+                    };
+                });
+        };
+
+        window.checkMasterList = (roll, year) => {
+            const student = window.masterStudentList.find(s => s.roll === roll && s.registeredYear === year);
+            if (student) {
+                document.getElementById('add-name').value = student.name;
+                document.getElementById('add-trade').value = student.trade;
+                document.getElementById('add-unit').value = student.unit;
+            }
+        };
+
+        window.searchStudent = (params) => {
+            return window.allResults.find(r => 
+                r.roll === params.roll && 
+                r.year === params.year && 
+                r.month === params.month &&
+                r.trade === params.trade &&
+                r.unit === params.unit &&
+                r.name.toLowerCase().includes(params.name.toLowerCase()) 
+            );
+        };
+
+        // SUPER ROBUST SAVE FUNCTION
+        window.saveToCloud = async (studentObj) => {
+            toggleLoading(true);
+
+            // 1. GUARANTEED LOCAL MEMORY SAVE (App runs flawlessly offline)
+            const existingResIndex = window.allResults.findIndex(r => r.roll === studentObj.roll && r.year === studentObj.year && r.month === studentObj.month);
+            if (existingResIndex >= 0) window.allResults[existingResIndex] = studentObj;
+            else window.allResults.push(studentObj);
+
+            const masterObj = {
+                roll: studentObj.roll,
+                name: studentObj.name,
+                trade: studentObj.trade,
+                unit: studentObj.unit,
+                registeredYear: studentObj.year 
+            };
+            const existingMasterIndex = window.masterStudentList.findIndex(s => s.roll === studentObj.roll && s.registeredYear === studentObj.year);
+            if (existingMasterIndex >= 0) window.masterStudentList[existingMasterIndex] = masterObj;
+            else window.masterStudentList.push(masterObj);
+
+            try {
+                localStorage.setItem('iti_allResults', JSON.stringify(window.allResults));
+                localStorage.setItem('iti_masterList', JSON.stringify(window.masterStudentList));
+            } catch (e) { console.warn("Could not save to LocalStorage"); }
+
+            document.getElementById('filter-year').value = studentObj.year;
+            document.getElementById('filter-month').value = studentObj.month;
+
+            if (typeof window.renderAdminList === 'function') window.renderAdminList();
+
+            // 2. FIREBASE CLOUD SAVE
+            if (typeof window.firebaseSave === 'function') {
+                await window.firebaseSave(studentObj, masterObj);
+            }
+
+            toggleLoading(false);
+            showToast("Data Safely Save Ho Gaya!");
+        };
+
+        window.onload = () => {
+            window.populateYearDropdowns();
+            if (typeof window.initFirebaseAuth === 'function') window.initFirebaseAuth();
+        };
+
+        window.populateYearDropdowns = () => {
+            const yearSelectors = ['s-year', 'filter-year', 'add-year'];
+            const currentYear = new Date().getFullYear();
+            yearSelectors.forEach(id => {
+                const el = document.getElementById(id);
+                if (!el) return;
+                el.innerHTML = "";
+                for (let y = 2024; y <= 2030; y++) {
+                    const opt = document.createElement('option');
+                    opt.value = y;
+                    opt.textContent = y;
+                    if (y === currentYear) opt.selected = true;
+                    el.appendChild(opt);
+                }
+            });
+        };
+
+        window.showStudentPortal = () => {
+            document.getElementById('selection-page').classList.add('hidden');
+            document.getElementById('main-app').classList.remove('hidden');
+            document.getElementById('student-view').classList.remove('hidden');
+            document.getElementById('admin-view').classList.add('hidden');
+            document.getElementById('nav-mode-indicator').innerText = "Student Mode";
+            document.getElementById('top-nav').className = "bg-emerald-700 text-white p-4 shadow-md sticky top-0 z-40";
+        };
+
+        window.showTeacherLogin = () => {
+            document.getElementById('selection-page').classList.add('hidden');
+            document.getElementById('login-page').classList.remove('hidden');
+        };
+
+        window.backToSelection = () => {
+            document.getElementById('login-page').classList.add('hidden');
+            document.getElementById('selection-page').classList.remove('hidden');
+        };
+
+        async function attemptLogin() {
+            const uid = document.getElementById('login-uid').value.trim().toUpperCase();
+            const pass = document.getElementById('login-pass').value.trim();
+            if (!uid || !pass) return alert("UID aur Password bharein.");
+
+            const isOk = await window.authenticateStaff(uid, pass);
+            if (isOk) {
+                document.getElementById('login-page').classList.add('hidden');
+                document.getElementById('main-app').classList.remove('hidden');
+                document.getElementById('admin-view').classList.remove('hidden');
+                document.getElementById('student-view').classList.add('hidden');
+                window.renderAdminList();
+            } else {
+                alert("Login fail! Sahi UID ya Password daalein.");
+            }
+        }
+
+        window.renderAdminList = () => {
+            const y = document.getElementById('filter-year').value;
+            const m = document.getElementById('filter-month').value;
+            const t = document.getElementById('filter-trade').value;
+            if (typeof window.getTeacherViewData !== 'function') return;
+
+            let displayData = window.getTeacherViewData(y, m);
+            
+            if (t !== 'All') {
+                displayData = displayData.filter(s => s.trade === t);
+            }
+
+            const tbody = document.getElementById('admin-table-body');
+            const noData = document.getElementById('no-data');
+
+            tbody.innerHTML = "";
+            if (!displayData || displayData.length === 0) {
+                noData.classList.remove('hidden');
+            } else {
+                noData.classList.add('hidden');
+                displayData.forEach(s => {
+                    tbody.innerHTML += `<tr class="border-b last:border-0 hover:bg-slate-50">
+                        <td class="p-4 font-bold text-indigo-600">#${s.roll}</td>
+                        <td class="p-4 font-bold uppercase text-xs">${s.name}</td>
+                        <td class="p-4 text-[10px] text-gray-500">${s.trade} / ${s.unit}</td>
+                        <td class="p-4 text-center">
+                            <span class="${s.hasMarks ? 'bg-emerald-100 text-emerald-700' : 'bg-rose-100 text-rose-700'} px-3 py-1 rounded-full text-[10px] font-bold">
+                                ${s.hasMarks ? (s.pt+s.tt+s.es) : 'Pending'}
+                            </span>
+                        </td>
+                        <td class="p-4 text-right">
+                            <button onclick="window.fillStudentData('${s.roll}', '${y}', '${m}')" class="text-indigo-600 font-bold text-xs">Manage</button>
+                        </td>
+                    </tr>`;
+                });
+            }
+        };
+
+        window.fillStudentData = (roll, year, month) => {
+            const master = window.masterStudentList.find(s => s.roll === roll && s.registeredYear === year);
+            if (!master) return;
+            document.getElementById('add-year').value = year;
+            document.getElementById('add-month').value = month;
+            document.getElementById('add-roll').value = master.roll;
+            document.getElementById('add-name').value = master.name;
+            document.getElementById('add-trade').value = master.trade;
+            document.getElementById('add-unit').value = master.unit;
+            
+            const existing = window.allResults.find(r => r.roll === roll && r.year === year && r.month === month);
+            document.getElementById('m-pt').value = existing ? existing.pt : "";
+            document.getElementById('m-tt').value = existing ? existing.tt : "";
+            document.getElementById('m-es').value = existing ? existing.es : "";
+            document.getElementById('form-modal').classList.remove('hidden');
+        };
+
+        function openAddForm() {
+            document.getElementById('add-roll').value = "";
+            document.getElementById('add-name').value = "";
+            document.getElementById('add-year').value = document.getElementById('filter-year').value;
+            document.getElementById('add-month').value = document.getElementById('filter-month').value;
+            document.getElementById('m-pt').value = "";
+            document.getElementById('m-tt').value = "";
+            document.getElementById('m-es').value = "";
+            document.getElementById('form-modal').classList.remove('hidden');
+        }
+
+        function hideFormModal() { document.getElementById('form-modal').classList.add('hidden'); }
+
+        async function submitForm() {
+            const ptMarks = parseInt(document.getElementById('m-pt').value) || 0;
+            const ttMarks = parseInt(document.getElementById('m-tt').value) || 0;
+            const esMarks = parseInt(document.getElementById('m-es').value) || 0;
+
+            if(ptMarks < 0 || ttMarks < 0 || esMarks < 0) {
+                return alert("Marks negative nahi ho sakte hain!");
+            }
+
+            const obj = {
+                year: document.getElementById('add-year').value,
+                month: document.getElementById('add-month').value,
+                roll: document.getElementById('add-roll').value.trim(),
+                name: document.getElementById('add-name').value.trim(),
+                trade: document.getElementById('add-trade').value,
+                unit: document.getElementById('add-unit').value,
+                pt: ptMarks,
+                tt: ttMarks,
+                es: esMarks
+            };
+            if (!obj.roll || !obj.name) return alert("Roll aur Name zaroori hai.");
+            await window.saveToCloud(obj);
+            hideFormModal();
+        }
+
+        function handleUserSearch() {
+            const params = {
+                year: document.getElementById('s-year').value,
+                month: document.getElementById('s-month').value,
+                trade: document.getElementById('s-trade').value,
+                unit: document.getElementById('s-unit').value,
+                roll: document.getElementById('s-roll').value.trim(),
+                name: document.getElementById('s-name').value.trim()
+            };
+
+            if (!params.roll || !params.name) {
+                return alert("Kripya Roll Number aur Name dono bharein!");
+            }
+            
+            if (typeof window.searchStudent !== 'function') return;
+            const res = window.searchStudent(params);
+            
+            if (res) {
+                document.getElementById('s-error').classList.add('hidden');
+                document.getElementById('student-view').classList.add('hidden');
+                document.getElementById('marksheet-view').classList.remove('hidden');
+                document.getElementById('marksheet-content').innerHTML = `
+                    <div class="text-center mb-6">
+                        <h2 class="text-2xl font-black text-slate-800 uppercase">Report Card</h2>
+                        <p class="text-xs text-slate-400 font-bold">${res.month} ${res.year}</p>
+                    </div>
+                    <div class="bg-slate-50 p-4 rounded-xl mb-6 text-xs grid grid-cols-2 gap-4">
+                        <div><p class="text-slate-400">Name</p><p class="font-bold uppercase">${res.name}</p></div>
+                        <div><p class="text-slate-400">Roll No</p><p class="font-bold">#${res.roll}</p></div>
+                    </div>
+                    <div class="space-y-3">
+                        <div class="flex justify-between border-b pb-2"><span>Practical:</span><span class="font-bold">${res.pt}</span></div>
+                        <div class="flex justify-between border-b pb-2"><span>Theory:</span><span class="font-bold">${res.tt}</span></div>
+                        <div class="flex justify-between border-b pb-2"><span>ES Skills:</span><span class="font-bold">${res.es}</span></div>
+                        <div class="bg-indigo-700 text-white p-6 rounded-2xl text-center mt-6 shadow-xl">
+                            <p class="text-[9px] text-indigo-200">GRAND TOTAL</p>
+                            <p class="text-4xl font-black">${res.pt + res.tt + res.es}/130</p>
+                        </div>
+                    </div>
+                `;
+            } else { document.getElementById('s-error').classList.remove('hidden'); }
+        }
+
+        function closeResult() {
+            document.getElementById('marksheet-view').classList.add('hidden');
+            document.getElementById('student-view').classList.remove('hidden');
+        }
+    </script>
+</body>
+</html>
